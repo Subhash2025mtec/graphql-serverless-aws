@@ -8,39 +8,70 @@ The codespace comes with Node.js 22, AWS CLI v2, Terraform and GitHub CLI preins
 
 ---
 
-## 1. Prepare the AWS account (AWS console, one time)
+## 1. Bootstrap the AWS account from AWS CloudShell (one time)
 
-1. Sign in as the **root user** → account menu (top right) → **Security credentials** → enable **MFA**.
-2. **Billing and Cost Management → Budgets → Create budget** → *Monthly cost budget*, $10, your e-mail.
-3. Create an admin identity for Terraform (it creates VPCs, databases, IAM roles…):
-   - **IAM → Users → Create user** → name `deployer` → *Attach policies directly* → `AdministratorAccess` → Create.
-   - Open the user → **Security credentials → Create access key → Command Line Interface (CLI)** → copy both values.
-   - *These keys are only used inside your codespace. GitHub Actions never uses them; it uses OIDC (step 6).
-     Delete the key when the assessment is over.*
+A new account has no access keys yet, so the very first step happens in **AWS CloudShell** - a terminal inside the AWS
+console that is already authenticated as you.
+
+1. Sign in to https://console.aws.amazon.com as the account owner (root). Recommended first: account menu →
+   **Security credentials → Assign MFA device**.
+2. Make sure the region (top right) is **N. Virginia (us-east-1)**, then click the **CloudShell** icon (`>_`) in the top bar.
+3. In CloudShell run (use your own e-mail - it receives budget alerts):
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/Subhash2025mtec/graphql-serverless-aws/main/scripts/aws-account-setup.sh
+bash aws-account-setup.sh you@example.com
+```
+
+[scripts/aws-account-setup.sh](../scripts/aws-account-setup.sh) creates:
+
+| Created | Purpose |
+|---|---|
+| IAM user `deployer` (`AdministratorAccess`) + access key | Terraform inside the codespace (creates VPC, RDS, IAM roles…) |
+| IAM user `readonly-auditor` (`ReadOnlyAccess`) + access key | Inspecting / verifying the deployment without being able to change it |
+| Budget `monthly-10-usd` | E-mail at 80 % of $10 actual and 100 % forecasted spend |
+
+It prints the keys **once** - keep the CloudShell tab open until step 2 is done, then run `clear`.
+GitHub Actions never uses these keys; it uses OIDC (step 6). Delete both keys when the assessment is over.
 
 ---
 
-## 2. Store the AWS keys as Codespaces secrets (GitHub, one time)
+## 2. Store the keys with the GitHub CLI (your laptop, one time)
 
-On github.com, signed in with the account that owns the repo:
-**Settings (your profile) → Codespaces → Secrets → New secret** - create three secrets and give each one access to the
-`graphql-serverless-aws` repository:
+In PowerShell, make sure the GitHub CLI is acting as the repo owner, then store the deployer keys as **Codespaces secrets**
+of the repository. `gh secret set` asks for the value with hidden input - paste it from CloudShell:
 
-| Name | Value |
-|---|---|
-| `AWS_ACCESS_KEY_ID` | from step 1.3 |
-| `AWS_SECRET_ACCESS_KEY` | from step 1.3 |
-| `AWS_DEFAULT_REGION` | `us-east-1` |
+```powershell
+gh auth switch --user Subhash2025mtec
+gh secret set AWS_ACCESS_KEY_ID     --app codespaces --repo Subhash2025mtec/graphql-serverless-aws
+gh secret set AWS_SECRET_ACCESS_KEY --app codespaces --repo Subhash2025mtec/graphql-serverless-aws
+gh secret set AWS_DEFAULT_REGION    --app codespaces --repo Subhash2025mtec/graphql-serverless-aws --body us-east-1
+gh secret list --app codespaces --repo Subhash2025mtec/graphql-serverless-aws
+```
 
-They are injected as environment variables into every codespace of that repo, so `aws`, `terraform` and `serverless`
-pick them up automatically, and they are never written to a file in the repo.
+Optional - read-only CLI access from the laptop for verification:
+
+```powershell
+aws configure --profile readonly        # readonly-auditor keys, region us-east-1, output json
+aws sts get-caller-identity --profile readonly
+```
+
+Codespaces secrets are injected as environment variables into every codespace of the repo, so `aws`, `terraform` and
+`serverless` work there without `aws configure`, and no key is ever written to a file.
 
 ---
 
 ## 3. Open the codespace
 
-Repo page → **Code → Codespaces → Create codespace on main** (2-core is enough).
-Wait for the "postCreateCommand" to finish (`npm install` ×3), then in the terminal:
+From the laptop:
+
+```powershell
+gh codespace create --repo Subhash2025mtec/graphql-serverless-aws --branch main --machine basicLinux32gb
+gh codespace code --web        # opens it in the browser (VS Code)
+```
+
+(or repo page → **Code → Codespaces → Create codespace on main**).
+Wait for the "postCreateCommand" to finish (`npm install` ×3), then in the codespace terminal:
 
 ```bash
 aws sts get-caller-identity      # must show your account id and user/deployer
@@ -107,7 +138,12 @@ Repo → **Settings → Secrets and variables → Actions**:
 | Secrets | `AWS_ROLE_ARN` | the role ARN above |
 | Variables | `AWS_REGION` | `us-east-1` |
 
-(These are *Actions* secrets, separate from the *Codespaces* secrets in step 2.)
+(These are *Actions* secrets, separate from the *Codespaces* secrets in step 2.) Same thing from the laptop's PowerShell:
+
+```powershell
+gh secret set AWS_ROLE_ARN  --repo Subhash2025mtec/graphql-serverless-aws   # paste the role ARN when asked
+gh variable set AWS_REGION  --repo Subhash2025mtec/graphql-serverless-aws --body us-east-1
+```
 Optional: **Settings → Environments → production → Required reviewers** = manual approval before each deploy.
 
 ---
