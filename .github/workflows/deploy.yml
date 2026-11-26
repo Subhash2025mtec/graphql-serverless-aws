@@ -26,10 +26,29 @@ jobs:
   validate:
     uses: ./.github/workflows/ci.yml
 
+  # Skip deployment (but still validate) until the AWS OIDC role has been configured.
+  aws-configured:
+    name: Check AWS deployment is configured
+    runs-on: ubuntu-latest
+    outputs:
+      ready: ${{ steps.check.outputs.ready }}
+    steps:
+      - id: check
+        env:
+          ROLE: ${{ secrets.AWS_ROLE_ARN }}
+        run: |
+          if [ -n "$ROLE" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::AWS_ROLE_ARN secret is not set - deployment skipped (see docs/DEPLOYMENT.md step 6)"
+          fi
+
   # ---------------------------------------------------------------------------
   deploy-graphql-server:
     name: Deploy private GraphQL server (ECS Fargate)
-    needs: validate
+    needs: [validate, aws-configured]
+    if: needs.aws-configured.outputs.ready == 'true'
     runs-on: ubuntu-latest
     environment: production
     steps:
