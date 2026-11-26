@@ -24,6 +24,11 @@ Try it: open the web app in two tabs and create or delete an item in one - the o
 
 ## Architecture
 
+![Architecture diagram](docs/architecture.svg)
+
+<details>
+<summary>Same architecture as a Mermaid diagram</summary>
+
 ```mermaid
 flowchart LR
   user([Browser]) -->|HTTPS| cf[CloudFront<br/>TLS + caching + security headers]
@@ -67,6 +72,8 @@ flowchart LR
   end
   CICD -->|OIDC AssumeRole| iam[IAM deploy role]
 ```
+
+</details>
 
 **Request flows**
 
