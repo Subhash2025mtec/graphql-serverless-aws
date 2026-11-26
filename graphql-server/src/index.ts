@@ -18,7 +18,8 @@ const yoga = createYoga({
   graphqlEndpoint: '/graphql',
   graphiql: false,
   landingPage: false,
-  maskedErrors: true, // unexpected errors are hidden from callers
+  // Unexpected errors are hidden from callers; isDev:false also stops yoga attaching stack traces.
+  maskedErrors: { isDev: false },
 });
 
 /** Constant-time comparison of the internal API key header. */

@@ -5,7 +5,7 @@ const query = vi.fn();
 vi.mock('../src/db', () => ({ query: (...args: unknown[]) => query(...args), closePool: vi.fn() }));
 
 const { schema, validateItemInput } = await import('../src/schema');
-const yoga = createYoga({ schema, maskedErrors: true });
+const yoga = createYoga({ schema, maskedErrors: { isDev: false } });
 
 async function run(source: string, variables?: Record<string, unknown>) {
   const res = await yoga.fetch('http://test/graphql', {
