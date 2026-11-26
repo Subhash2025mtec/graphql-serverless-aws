@@ -1,0 +1,6 @@
+{
+  "graphqlHttpUrl": "https://YOUR_API_ID.execute-api.us-east-1.amazonaws.com/graphql",
+  "graphqlWsUrl": "wss://YOUR_WS_API_ID.execute-api.us-east-1.amazonaws.com/prod",
+  "stage": "local",
+  "version": "dev"
+}

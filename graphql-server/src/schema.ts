@@ -1,0 +1,91 @@
+import { hostname } from 'node:os';
+import { GraphQLError } from 'graphql';
+import { createSchema } from 'graphql-yoga';
+import { query } from './db';
+
+export const typeDefs = /* GraphQL */ `
+  type Item {
+    id: ID!
+    name: String!
+    description: String
+    createdAt: String!
+  }
+
+  type Stats {
+    totalItems: Int!
+    servedBy: String!
+  }
+
+  type Query {
+    items(limit: Int = 20): [Item!]!
+    stats: Stats!
+  }
+
+  type Mutation {
+    createItem(name: String!, description: String): Item!
+    deleteItem(id: ID!): Boolean!
+  }
+`;
+
+type ItemRow = {
+  id: string;
+  name: string;
+  description: string | null;
+  created_at: Date;
+};
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function badInput(message: string): GraphQLError {
+  return new GraphQLError(message, { extensions: { code: 'BAD_USER_INPUT' } });
+}
+
+export function validateItemInput(name: string, description?: string | null) {
+  const cleanName = (name ?? '').trim();
+  const cleanDescription = description?.trim() || null;
+  if (!cleanName) throw badInput('name must not be empty');
+  if (cleanName.length > 200) throw badInput('name must be at most 200 characters');
+  if (cleanDescription && cleanDescription.length > 2000) throw badInput('description must be at most 2000 characters');
+  return { name: cleanName, description: cleanDescription };
+}
+
+const toItem = (r: ItemRow) => ({
+  id: r.id,
+  name: r.name,
+  description: r.description,
+  createdAt: new Date(r.created_at).toISOString(),
+});
+
+export const resolvers = {
+  Query: {
+    items: async (_: unknown, { limit }: { limit?: number }) => {
+      const n = Math.min(Math.max(Math.trunc(limit ?? 20), 1), 100);
+      const { rows } = await query<ItemRow>(
+        'SELECT id, name, description, created_at FROM items ORDER BY created_at DESC LIMIT $1',
+        [n],
+      );
+      return rows.map(toItem);
+    },
+    stats: async () => {
+      const { rows } = await query<{ count: string }>('SELECT count(*)::text AS count FROM items');
+      return { totalItems: Number(rows[0]?.count ?? 0), servedBy: hostname() };
+    },
+  },
+  Mutation: {
+    createItem: async (_: unknown, args: { name: string; description?: string | null }) => {
+      const { name, description } = validateItemInput(args.name, args.description);
+      const { rows } = await query<ItemRow>(
+        'INSERT INTO items (name, description) VALUES ($1, $2) RETURNING id, name, description, created_at',
+        [name, description],
+      );
+      return toItem(rows[0]);
+    },
+    deleteItem: async (_: unknown, { id }: { id: string }) => {
+      if (!UUID_RE.test(id)) throw badInput('id must be a UUID');
+      const { rowCount } = await query('DELETE FROM items WHERE id = $1', [id]);
+      return (rowCount ?? 0) > 0;
+    },
+  },
+};
+
+export const schema = createSchema({ typeDefs, resolvers });

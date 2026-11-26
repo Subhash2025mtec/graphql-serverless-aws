@@ -1,0 +1,257 @@
+# Serverless Framework v3 (no account / licence needed).
+# Infrastructure identifiers (VPC, subnets, secrets, URLs) are read from SSM
+# parameters that Terraform writes under /graphql-demo/<stage>/.
+service: graphql-demo-backend
+frameworkVersion: '3'
+configValidationMode: warn
+
+custom:
+  ssm: /graphql-demo/${sls:stage}
+
+provider:
+  name: aws
+  runtime: nodejs22.x
+  architecture: arm64 # Graviton: ~20% cheaper per GB-second
+  stage: ${opt:stage, 'prod'}
+  region: ${opt:region, 'us-east-1'}
+  memorySize: 512
+  timeout: 20
+  logRetentionInDays: 14
+  versionFunctions: true
+  deploymentBucket:
+    name: ${ssm:${self:custom.ssm}/deployment-bucket}
+    serverSideEncryption: AES256
+    maxPreviousDeploymentArtifacts: 5 # kept for `serverless rollback`
+
+  # All functions run in the PRIVATE subnets next to RDS and the Fargate service.
+  vpc:
+    securityGroupIds:
+      - ${ssm:${self:custom.ssm}/lambda-sg-id}
+    subnetIds:
+      - ${ssm:${self:custom.ssm}/private-subnet-a}
+      - ${ssm:${self:custom.ssm}/private-subnet-b}
+
+  # Only identifiers here - secret VALUES are fetched at runtime from Secrets Manager.
+  environment:
+    NODE_OPTIONS: --enable-source-maps
+    NODE_EXTRA_CA_CERTS: /var/runtime/ca-cert.pem # trust the RDS certificate authority
+    STAGE: ${sls:stage}
+    DB_HOST: ${ssm:${self:custom.ssm}/db-host}
+    DB_PORT: ${ssm:${self:custom.ssm}/db-port}
+    DB_NAME: ${ssm:${self:custom.ssm}/db-name}
+    DB_SSL: verify
+    APP_SECRET_ARN: ${ssm:${self:custom.ssm}/app-secret-arn}
+    GRAPHQL_SERVER_URL: ${ssm:${self:custom.ssm}/graphql-server-url}
+    ALLOWED_ORIGINS: ${ssm:${self:custom.ssm}/frontend-url},http://localhost:5173
+    CONNECTIONS_TABLE:
+      Ref: ConnectionsTable
+    WS_ENDPOINT:
+      Fn::Join:
+        - ''
+        - - https://
+          - Ref: WebsocketsApi
+          - .execute-api.${aws:region}.amazonaws.com/${sls:stage}
+
+  httpApi:
+    cors:
+      allowedOrigins:
+        - ${ssm:${self:custom.ssm}/frontend-url}
+        - http://localhost:5173
+      allowedHeaders:
+        - Content-Type
+      allowedMethods:
+        - POST
+        - OPTIONS
+      maxAge: 3600
+
+  logs:
+    httpApi: true # access logs for the HTTP API
+
+  websocketsApiName: graphql-demo-ws-${sls:stage}
+  websocketsApiRouteSelectionExpression: $request.body.action
+
+  # Shared least-privilege role for the runtime functions.
+  iam:
+    role:
+      statements:
+        - Sid: ReadAppSecret
+          Effect: Allow
+          Action: secretsmanager:GetSecretValue
+          Resource: ${ssm:${self:custom.ssm}/app-secret-arn}
+        - Sid: SubscriptionStore
+          Effect: Allow
+          Action:
+            - dynamodb:PutItem
+            - dynamodb:DeleteItem
+            - dynamodb:Query
+            - dynamodb:Scan
+          Resource:
+            Fn::GetAtt: [ConnectionsTable, Arn]
+        - Sid: PushToWebSocketClients
+          Effect: Allow
+          Action: execute-api:ManageConnections
+          Resource:
+            Fn::Join:
+              - ''
+              - - 'arn:aws:execute-api:${aws:region}:${aws:accountId}:'
+                - Ref: WebsocketsApi
+                - /${sls:stage}/POST/@connections/*
+
+  stackTags:
+    Project: graphql-demo
+    Environment: ${sls:stage}
+    ManagedBy: serverless
+
+package:
+  patterns:
+    - '!**'
+    - 'dist/**'
+
+functions:
+  graphql:
+    handler: dist/graphql.handler
+    description: Public GraphQL endpoint - queries and mutations
+    events:
+      - httpApi:
+          method: POST
+          path: /graphql
+    # Concurrency guard-rail for RDS. Enable once your account's Lambda
+    # concurrency quota is > 100 (new accounts start at 10):
+    # reservedConcurrency: 20
+
+  wsConnect:
+    handler: dist/wsConnect.handler
+    description: GraphQL subscriptions - WebSocket $connect (origin check)
+    timeout: 10
+    events:
+      - websocket:
+          route: $connect
+
+  wsDisconnect:
+    handler: dist/wsDisconnect.handler
+    description: GraphQL subscriptions - WebSocket $disconnect (cleanup)
+    timeout: 10
+    events:
+      - websocket:
+          route: $disconnect
+
+  wsMessage:
+    handler: dist/wsMessage.handler
+    description: GraphQL subscriptions - subscribe / unsubscribe messages
+    timeout: 10
+    events:
+      - websocket:
+          route: $default
+
+  migrate:
+    handler: dist/migrate.handler
+    description: Applies DB migrations and the least-privilege app role (invoked by CI/CD)
+    timeout: 60
+    role: MigrateRole
+    environment:
+      DB_SECRET_ARN: ${ssm:${self:custom.ssm}/db-secret-arn}
+
+resources:
+  Resources:
+    ConnectionsTable:
+      Type: AWS::DynamoDB::Table
+      Properties:
+        TableName: ${self:service}-${sls:stage}-connections
+        BillingMode: PAY_PER_REQUEST
+        AttributeDefinitions:
+          - AttributeName: connectionId
+            AttributeType: S
+          - AttributeName: subscriptionId
+            AttributeType: S
+        KeySchema:
+          - AttributeName: connectionId
+            KeyType: HASH
+          - AttributeName: subscriptionId
+            KeyType: RANGE
+        TimeToLiveSpecification:
+          AttributeName: ttl
+          Enabled: true
+        SSESpecification:
+          SSEEnabled: true
+
+    # Separate role: only the migration function can read the RDS MASTER secret.
+    MigrateRole:
+      Type: AWS::IAM::Role
+      Properties:
+        RoleName: ${self:service}-${sls:stage}-migrate
+        AssumeRolePolicyDocument:
+          Version: '2012-10-17'
+          Statement:
+            - Effect: Allow
+              Principal:
+                Service: lambda.amazonaws.com
+              Action: sts:AssumeRole
+        ManagedPolicyArns:
+          - arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole
+        Policies:
+          - PolicyName: read-db-secrets
+            PolicyDocument:
+              Version: '2012-10-17'
+              Statement:
+                - Effect: Allow
+                  Action: secretsmanager:GetSecretValue
+                  Resource:
+                    - ${ssm:${self:custom.ssm}/db-secret-arn}
+                    - ${ssm:${self:custom.ssm}/app-secret-arn}
+
+    HttpApi5xxAlarm:
+      Type: AWS::CloudWatch::Alarm
+      Properties:
+        AlarmName: graphql-demo-${sls:stage}-httpapi-5xx
+        AlarmDescription: HTTP API returned 5xx responses
+        Namespace: AWS/ApiGateway
+        MetricName: 5xx
+        Dimensions:
+          - Name: ApiId
+            Value:
+              Ref: HttpApi
+        Statistic: Sum
+        Period: 300
+        EvaluationPeriods: 1
+        Threshold: 5
+        ComparisonOperator: GreaterThanOrEqualToThreshold
+        TreatMissingData: notBreaching
+        AlarmActions:
+          - ${ssm:${self:custom.ssm}/alerts-topic-arn}
+
+    HttpApiLatencyAlarm:
+      Type: AWS::CloudWatch::Alarm
+      Properties:
+        AlarmName: graphql-demo-${sls:stage}-httpapi-p95-latency
+        AlarmDescription: HTTP API p95 latency above 2.5 s
+        Namespace: AWS/ApiGateway
+        MetricName: Latency
+        Dimensions:
+          - Name: ApiId
+            Value:
+              Ref: HttpApi
+        ExtendedStatistic: p95
+        Period: 300
+        EvaluationPeriods: 2
+        Threshold: 2500
+        ComparisonOperator: GreaterThanThreshold
+        TreatMissingData: notBreaching
+        AlarmActions:
+          - ${ssm:${self:custom.ssm}/alerts-topic-arn}
+
+  Outputs:
+    GraphqlHttpEndpoint:
+      Description: GraphQL HTTPS endpoint (queries + mutations)
+      Value:
+        Fn::Join:
+          - ''
+          - - Fn::GetAtt: [HttpApi, ApiEndpoint]
+            - /graphql
+    GraphqlWsEndpoint:
+      Description: GraphQL subscriptions WebSocket endpoint
+      Value:
+        Fn::Join:
+          - ''
+          - - wss://
+            - Ref: WebsocketsApi
+            - .execute-api.${aws:region}.amazonaws.com/${sls:stage}

@@ -1,0 +1,15 @@
+# Copy to terraform.tfvars (git-ignored) and fill in your values.
+aws_region  = "us-east-1"
+github_repo = "YOUR_GITHUB_USERNAME/graphql-serverless-aws"
+alert_email = "you@example.com"
+
+# Optional knobs
+# enable_nat_gateway       = true
+# db_instance_class        = "db.t4g.micro"
+# db_max_allocated_storage = 30
+# enable_read_replica      = false
+# ecs_min_tasks            = 1
+# ecs_max_tasks            = 3
+# use_fargate_spot         = true
+# domain_name              = "app.example.com"
+# acm_certificate_arn      = "arn:aws:acm:us-east-1:123456789012:certificate/..."

@@ -1,0 +1,246 @@
+name: Deploy
+
+# main -> validate (ci.yml) -> private GraphQL server (ECS) -> Lambda backend -> React frontend.
+# Each stage smoke-tests itself and rolls back automatically on failure.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write # GitHub OIDC -> AWS IAM role (no static AWS keys stored in GitHub)
+
+env:
+  AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+  PROJECT: graphql-demo
+  STAGE: prod
+  SLS_TELEMETRY_DISABLED: '1'
+  SLS_NOTIFICATIONS_MODE: 'off'
+
+jobs:
+  validate:
+    uses: ./.github/workflows/ci.yml
+
+  # ---------------------------------------------------------------------------
+  deploy-graphql-server:
+    name: Deploy private GraphQL server (ECS Fargate)
+    needs: validate
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: aws-actions/configure-aws-credentials@v5
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Read infrastructure parameters (SSM)
+        run: |
+          p() { aws ssm get-parameter --name "/$PROJECT/$STAGE/$1" --query Parameter.Value --output text; }
+          {
+            echo "ECR_REPO=$(p ecr-repo-url)"
+            echo "ECS_CLUSTER=$(p ecs-cluster)"
+            echo "ECS_SERVICE=$(p ecs-service)"
+          } >> "$GITHUB_ENV"
+
+      - name: Build and push image to ECR
+        run: |
+          aws ecr get-login-password | docker login --username AWS --password-stdin "${ECR_REPO%%/*}"
+          docker build -t "$ECR_REPO:$GITHUB_SHA" -t "$ECR_REPO:latest" graphql-server
+          docker push "$ECR_REPO:$GITHUB_SHA"
+          docker push "$ECR_REPO:latest"
+
+      - name: Register task definition and update service
+        id: ecs
+        run: |
+          PREV_TD=$(aws ecs describe-services --cluster "$ECS_CLUSTER" --services "$ECS_SERVICE" \
+            --query 'services[0].taskDefinition' --output text)
+          echo "prev_td=$PREV_TD" >> "$GITHUB_OUTPUT"
+
+          aws ecs describe-task-definition --task-definition "$PREV_TD" --query taskDefinition > td.json
+          jq --arg IMG "$ECR_REPO:$GITHUB_SHA" '
+            .containerDefinitions[0].image = $IMG
+            | del(.taskDefinitionArn, .revision, .status, .requiresAttributes, .compatibilities,
+                  .registeredAt, .registeredBy, .deregisteredAt)' td.json > td-new.json
+
+          NEW_TD=$(aws ecs register-task-definition --cli-input-json file://td-new.json \
+            --query taskDefinition.taskDefinitionArn --output text)
+          echo "new_td=$NEW_TD" >> "$GITHUB_OUTPUT"
+          echo "Deploying $NEW_TD (previous: $PREV_TD)"
+
+          aws ecs update-service --cluster "$ECS_CLUSTER" --service "$ECS_SERVICE" \
+            --task-definition "$NEW_TD" --force-new-deployment > /dev/null
+
+      - name: Wait for a healthy deployment
+        env:
+          NEW_TD: ${{ steps.ecs.outputs.new_td }}
+        run: |
+          aws ecs wait services-stable --cluster "$ECS_CLUSTER" --services "$ECS_SERVICE"
+          RUNNING=$(aws ecs describe-services --cluster "$ECS_CLUSTER" --services "$ECS_SERVICE" \
+            --query "services[0].deployments[?status=='PRIMARY'].taskDefinition | [0]" --output text)
+          if [ "$RUNNING" != "$NEW_TD" ]; then
+            echo "::error::ECS deployment circuit breaker rolled back to $RUNNING"
+            exit 1
+          fi
+          echo "ECS is running $RUNNING"
+
+      - name: Roll back ECS service
+        if: failure() && steps.ecs.outputs.prev_td != ''
+        run: |
+          aws ecs update-service --cluster "$ECS_CLUSTER" --service "$ECS_SERVICE" \
+            --task-definition "${{ steps.ecs.outputs.prev_td }}" > /dev/null
+          echo "::warning::Rolled ECS back to ${{ steps.ecs.outputs.prev_td }}"
+
+  # ---------------------------------------------------------------------------
+  deploy-backend:
+    name: Deploy Lambda backend (Serverless Framework)
+    needs: deploy-graphql-server
+    runs-on: ubuntu-latest
+    environment: production
+    outputs:
+      http_url: ${{ steps.stack.outputs.http_url }}
+      ws_url: ${{ steps.stack.outputs.ws_url }}
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - uses: aws-actions/configure-aws-credentials@v5
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Install and bundle
+        run: |
+          if [ -f package-lock.json ]; then npm ci --no-audit --no-fund; else npm install --no-audit --no-fund; fi
+          npm run build
+
+      - name: Remember current deployment (rollback target)
+        id: prev
+        run: |
+          BUCKET=$(aws ssm get-parameter --name "/$PROJECT/$STAGE/deployment-bucket" --query Parameter.Value --output text)
+          PREV=$(aws s3 ls "s3://$BUCKET/serverless/graphql-demo-backend/$STAGE/" 2>/dev/null \
+            | awk '/PRE/ {print $2}' | cut -d- -f1 | sort -n | tail -1)
+          echo "timestamp=$PREV" >> "$GITHUB_OUTPUT"
+          echo "Previous deployment timestamp: ${PREV:-<none, first deploy>}"
+
+      - name: Deploy Lambda functions
+        run: npx serverless deploy --stage "$STAGE" --region "$AWS_REGION" --conceal
+
+      - name: Run database migrations
+        run: |
+          ERR=$(aws lambda invoke --function-name "graphql-demo-backend-$STAGE-migrate" \
+            --cli-binary-format raw-in-base64-out --payload '{}' migrate-out.json \
+            --query FunctionError --output text)
+          cat migrate-out.json; echo
+          if [ "$ERR" != "None" ]; then echo "::error::Migration failed ($ERR)"; exit 1; fi
+
+      - name: Read stack outputs
+        id: stack
+        run: |
+          o() { aws cloudformation describe-stacks --stack-name "graphql-demo-backend-$STAGE" \
+                  --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue" --output text; }
+          echo "http_url=$(o GraphqlHttpEndpoint)" >> "$GITHUB_OUTPUT"
+          echo "ws_url=$(o GraphqlWsEndpoint)" >> "$GITHUB_OUTPUT"
+
+      - name: Smoke test (Lambda -> RDS and Lambda -> Fargate)
+        env:
+          URL: ${{ steps.stack.outputs.http_url }}
+        run: |
+          for i in 1 2 3 4 5 6 7 8; do
+            if curl -sS -X POST "$URL" -H 'content-type: application/json' \
+                 -d '{"query":"{ health { status database graphqlServer } }"}' -o health.json \
+               && jq -e '.data.health.status == "ok"' health.json > /dev/null; then
+              cat health.json; echo; echo "Smoke test passed"; exit 0
+            fi
+            echo "attempt $i:"; cat health.json 2>/dev/null; echo; sleep 15
+          done
+          echo "::error::Backend smoke test failed"
+          exit 1
+
+      - name: Roll back Lambda deployment
+        if: failure() && steps.prev.outputs.timestamp != ''
+        run: |
+          npx serverless rollback --timestamp "${{ steps.prev.outputs.timestamp }}" --stage "$STAGE" --region "$AWS_REGION"
+          echo "::warning::Rolled Lambda stack back to deployment ${{ steps.prev.outputs.timestamp }}"
+
+  # ---------------------------------------------------------------------------
+  deploy-frontend:
+    name: Deploy React frontend (S3 + CloudFront)
+    needs: deploy-backend
+    runs-on: ubuntu-latest
+    environment: production
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - uses: aws-actions/configure-aws-credentials@v5
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Build
+        run: |
+          if [ -f package-lock.json ]; then npm ci --no-audit --no-fund; else npm install --no-audit --no-fund; fi
+          npm run build
+
+      - name: Write runtime config
+        env:
+          HTTP_URL: ${{ needs.deploy-backend.outputs.http_url }}
+          WS_URL: ${{ needs.deploy-backend.outputs.ws_url }}
+        run: |
+          jq -n --arg http "$HTTP_URL" --arg ws "$WS_URL" --arg v "$GITHUB_SHA" --arg s "$STAGE" \
+            '{graphqlHttpUrl: $http, graphqlWsUrl: $ws, version: $v, stage: $s}' > dist/config.json
+          cat dist/config.json
+
+      - name: Upload to S3 and invalidate CloudFront
+        run: |
+          p() { aws ssm get-parameter --name "/$PROJECT/$STAGE/$1" --query Parameter.Value --output text; }
+          BUCKET=$(p frontend-bucket); DIST=$(p cloudfront-distribution-id); SITE=$(p frontend-url)
+          { echo "BUCKET=$BUCKET"; echo "DIST=$DIST"; echo "SITE=$SITE"; } >> "$GITHUB_ENV"
+
+          # Keep the currently live entry points as rollback targets
+          aws s3 cp "s3://$BUCKET/index.html"  "s3://$BUCKET/_previous/index.html"  2>/dev/null || true
+          aws s3 cp "s3://$BUCKET/config.json" "s3://$BUCKET/_previous/config.json" 2>/dev/null || true
+
+          # Hashed assets: cache 1 year. Old assets are kept so open tabs keep working.
+          aws s3 sync dist "s3://$BUCKET" --exclude index.html --exclude config.json \
+            --cache-control "public,max-age=31536000,immutable"
+          # Entry points: always revalidate
+          aws s3 cp dist/index.html  "s3://$BUCKET/index.html"  --cache-control "no-cache" --content-type "text/html"
+          aws s3 cp dist/config.json "s3://$BUCKET/config.json" --cache-control "no-cache" --content-type "application/json"
+
+          aws cloudfront create-invalidation --distribution-id "$DIST" --paths /index.html /config.json > /dev/null
+
+      - name: Smoke test website
+        run: |
+          for i in 1 2 3 4 5 6; do
+            if curl -sSf "$SITE/" | grep -q 'id="root"' && curl -sSf "$SITE/config.json" | jq -e .graphqlHttpUrl > /dev/null; then
+              echo "Frontend is live at $SITE"; exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::Frontend smoke test failed"; exit 1
+
+      - name: Roll back frontend entry points
+        if: failure() && env.BUCKET != ''
+        run: |
+          aws s3 cp "s3://$BUCKET/_previous/index.html"  "s3://$BUCKET/index.html"  --cache-control "no-cache" || true
+          aws s3 cp "s3://$BUCKET/_previous/config.json" "s3://$BUCKET/config.json" --cache-control "no-cache" || true
+          aws cloudfront create-invalidation --distribution-id "$DIST" --paths /index.html /config.json > /dev/null
+          echo "::warning::Frontend rolled back to the previous release"

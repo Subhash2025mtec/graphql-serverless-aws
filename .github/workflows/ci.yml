@@ -1,0 +1,85 @@
+name: CI
+
+# Runs on every PR / feature branch, and is reused by deploy.yml as the
+# "test & validate" gate before anything reaches production.
+on:
+  pull_request:
+  push:
+    branches-ignore: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    name: Lambda backend - typecheck, test, bundle
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Install
+        run: if [ -f package-lock.json ]; then npm ci --no-audit --no-fund; else npm install --no-audit --no-fund; fi
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+  graphql-server:
+    name: Fargate GraphQL server - typecheck, test, docker build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: graphql-server
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Install
+        run: if [ -f package-lock.json ]; then npm ci --no-audit --no-fund; else npm install --no-audit --no-fund; fi
+      - run: npm run typecheck
+      - run: npm test
+      - name: Docker build (validation only)
+        run: docker build -t graphql-server:ci .
+      - name: Container smoke test
+        run: |
+          docker run -d --name gs -e INTERNAL_API_KEY=ci-key -e DB_SSL=off -p 4000:4000 graphql-server:ci
+          for i in $(seq 1 15); do curl -sf http://127.0.0.1:4000/healthz && break; sleep 1; done
+          curl -sf http://127.0.0.1:4000/healthz
+          # Requests without the internal API key must be rejected
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:4000/graphql)" = "401"
+          docker rm -f gs
+
+  frontend:
+    name: React frontend - typecheck, test, build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Install
+        run: if [ -f package-lock.json ]; then npm ci --no-audit --no-fund; else npm install --no-audit --no-fund; fi
+      - run: npm test
+      - run: npm run build
+
+  terraform:
+    name: Terraform - fmt & validate
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infra
+    steps:
+      - uses: actions/checkout@v5
+      - uses: hashicorp/setup-terraform@v3
+      - run: terraform fmt -check -recursive
+      - run: terraform init -backend=false -input=false
+      - run: terraform validate

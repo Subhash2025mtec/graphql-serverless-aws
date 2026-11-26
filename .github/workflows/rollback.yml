@@ -1,0 +1,90 @@
+name: Manual rollback
+
+# One-click rollback from the Actions tab.
+# For a full rollback of everything, you can also "Re-run all jobs" on the last
+# green run of the Deploy workflow - it redeploys that exact commit.
+on:
+  workflow_dispatch:
+    inputs:
+      component:
+        description: What to roll back
+        type: choice
+        required: true
+        options:
+          - backend
+          - graphql-server
+      target:
+        description: 'backend: Serverless deployment timestamp | graphql-server: task definition revision number. Leave blank for "previous version".'
+        required: false
+        default: ''
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+  PROJECT: graphql-demo
+  STAGE: prod
+  SLS_TELEMETRY_DISABLED: '1'
+  SLS_NOTIFICATIONS_MODE: 'off'
+
+jobs:
+  rollback-backend:
+    if: inputs.component == 'backend'
+    runs-on: ubuntu-latest
+    environment: production
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - uses: aws-actions/configure-aws-credentials@v5
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - run: if [ -f package-lock.json ]; then npm ci --no-audit --no-fund; else npm install --no-audit --no-fund; fi
+      - name: Roll back Lambda stack
+        env:
+          TARGET: ${{ inputs.target }}
+        run: |
+          BUCKET=$(aws ssm get-parameter --name "/$PROJECT/$STAGE/deployment-bucket" --query Parameter.Value --output text)
+          echo "Available deployments:"
+          aws s3 ls "s3://$BUCKET/serverless/graphql-demo-backend/$STAGE/" | awk '/PRE/ {print $2}'
+          if [ -z "$TARGET" ]; then
+            TARGET=$(aws s3 ls "s3://$BUCKET/serverless/graphql-demo-backend/$STAGE/" \
+              | awk '/PRE/ {print $2}' | cut -d- -f1 | sort -n | tail -2 | head -1)
+          fi
+          echo "Rolling back to $TARGET"
+          npx serverless rollback --timestamp "$TARGET" --stage "$STAGE" --region "$AWS_REGION"
+
+  rollback-graphql-server:
+    if: inputs.component == 'graphql-server'
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: aws-actions/configure-aws-credentials@v5
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Roll back ECS service
+        env:
+          TARGET: ${{ inputs.target }}
+        run: |
+          p() { aws ssm get-parameter --name "/$PROJECT/$STAGE/$1" --query Parameter.Value --output text; }
+          CLUSTER=$(p ecs-cluster); SERVICE=$(p ecs-service)
+          CURRENT=$(aws ecs describe-services --cluster "$CLUSTER" --services "$SERVICE" --query 'services[0].taskDefinition' --output text)
+          FAMILY=$(echo "$CURRENT" | sed -E 's#.*/([^:]+):[0-9]+$#\1#')
+          REV=${CURRENT##*:}
+          TARGET=${TARGET:-$((REV - 1))}
+          echo "Current: $FAMILY:$REV -> rolling back to $FAMILY:$TARGET"
+          aws ecs update-service --cluster "$CLUSTER" --service "$SERVICE" --task-definition "$FAMILY:$TARGET" > /dev/null
+          aws ecs wait services-stable --cluster "$CLUSTER" --services "$SERVICE"
+          echo "ECS service is stable on $FAMILY:$TARGET"
