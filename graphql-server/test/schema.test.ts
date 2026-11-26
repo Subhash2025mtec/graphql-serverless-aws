@@ -48,6 +48,7 @@ describe('private GraphQL server', () => {
   it('masks database errors', async () => {
     query.mockRejectedValue(new Error('connection refused 10.0.0.1'));
     const body = await run('{ items { id } }');
+    expect(body.errors[0].message).toBe('Internal server error');
     expect(JSON.stringify(body)).not.toContain('10.0.0.1');
   });
 

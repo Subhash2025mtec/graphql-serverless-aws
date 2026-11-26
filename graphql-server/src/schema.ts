@@ -1,6 +1,7 @@
 import { hostname } from 'node:os';
 import { createGraphQLError, createSchema } from 'graphql-yoga';
 import { query } from './db';
+import { log } from './log';
 
 export const typeDefs = /* GraphQL */ `
   type Item {
@@ -49,6 +50,27 @@ export function validateItemInput(name: string, description?: string | null) {
   return { name: cleanName, description: cleanDescription };
 }
 
+function isUserError(err: unknown): boolean {
+  return (err as { extensions?: { code?: string } })?.extensions?.code === 'BAD_USER_INPUT';
+}
+
+/**
+ * Error boundary for every resolver: user-input errors pass through, anything else
+ * (DB failures, bugs) is logged with full detail and returned to the caller as a
+ * generic message, so hostnames, SQL or stack traces never leak.
+ */
+function safe<A extends unknown[], R>(name: string, fn: (...args: A) => Promise<R>) {
+  return async (...args: A): Promise<R> => {
+    try {
+      return await fn(...args);
+    } catch (err) {
+      if (isUserError(err)) throw err;
+      log('error', 'resolver failed', { resolver: name, error: (err as Error)?.message });
+      throw createGraphQLError('Internal server error', { extensions: { code: 'INTERNAL_SERVER_ERROR' } });
+    }
+  };
+}
+
 const toItem = (r: ItemRow) => ({
   id: r.id,
   name: r.name,
@@ -58,33 +80,33 @@ const toItem = (r: ItemRow) => ({
 
 export const resolvers = {
   Query: {
-    items: async (_: unknown, { limit }: { limit?: number }) => {
+    items: safe('items', async (_: unknown, { limit }: { limit?: number }) => {
       const n = Math.min(Math.max(Math.trunc(limit ?? 20), 1), 100);
       const { rows } = await query<ItemRow>(
         'SELECT id, name, description, created_at FROM items ORDER BY created_at DESC LIMIT $1',
         [n],
       );
       return rows.map(toItem);
-    },
-    stats: async () => {
+    }),
+    stats: safe('stats', async () => {
       const { rows } = await query<{ count: string }>('SELECT count(*)::text AS count FROM items');
       return { totalItems: Number(rows[0]?.count ?? 0), servedBy: hostname() };
-    },
+    }),
   },
   Mutation: {
-    createItem: async (_: unknown, args: { name: string; description?: string | null }) => {
+    createItem: safe('createItem', async (_: unknown, args: { name: string; description?: string | null }) => {
       const { name, description } = validateItemInput(args.name, args.description);
       const { rows } = await query<ItemRow>(
         'INSERT INTO items (name, description) VALUES ($1, $2) RETURNING id, name, description, created_at',
         [name, description],
       );
       return toItem(rows[0]);
-    },
-    deleteItem: async (_: unknown, { id }: { id: string }) => {
+    }),
+    deleteItem: safe('deleteItem', async (_: unknown, { id }: { id: string }) => {
       if (!UUID_RE.test(id)) throw badInput('id must be a UUID');
       const { rowCount } = await query('DELETE FROM items WHERE id = $1', [id]);
       return (rowCount ?? 0) > 0;
-    },
+    }),
   },
 };
 
