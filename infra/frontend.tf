@@ -197,32 +197,31 @@ resource "aws_amplify_app" "frontend" {
     status = "200"
   }
 
-  # Caching + security headers (same policy as the CloudFront setup)
-  custom_headers = <<-EOT
-    customHeaders:
-      - pattern: '**'
-        headers:
-          - key: Strict-Transport-Security
-            value: max-age=31536000; includeSubDomains
-          - key: X-Content-Type-Options
-            value: nosniff
-          - key: X-Frame-Options
-            value: DENY
-          - key: Referrer-Policy
-            value: strict-origin-when-cross-origin
-      - pattern: 'assets/**'
-        headers:
-          - key: Cache-Control
-            value: public, max-age=31536000, immutable
-      - pattern: 'index.html'
-        headers:
-          - key: Cache-Control
-            value: no-cache
-      - pattern: 'config.json'
-        headers:
-          - key: Cache-Control
-            value: no-cache
-  EOT
+  # Caching + security headers (same policy as the CloudFront setup).
+  # JSON form matches what the Amplify API returns, so plans stay clean.
+  custom_headers = jsonencode([
+    {
+      pattern = "**"
+      headers = [
+        { key = "Strict-Transport-Security", value = "max-age=31536000; includeSubDomains" },
+        { key = "X-Content-Type-Options", value = "nosniff" },
+        { key = "X-Frame-Options", value = "DENY" },
+        { key = "Referrer-Policy", value = "strict-origin-when-cross-origin" },
+      ]
+    },
+    {
+      pattern = "assets/**"
+      headers = [{ key = "Cache-Control", value = "public, max-age=31536000, immutable" }]
+    },
+    {
+      pattern = "index.html"
+      headers = [{ key = "Cache-Control", value = "no-cache" }]
+    },
+    {
+      pattern = "config.json"
+      headers = [{ key = "Cache-Control", value = "no-cache" }]
+    },
+  ])
 }
 
 resource "aws_amplify_branch" "main" {
