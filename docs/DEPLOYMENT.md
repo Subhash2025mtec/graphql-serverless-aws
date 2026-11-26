@@ -1,141 +1,168 @@
-# Deployment & testing guide (from an empty AWS account)
+# Deployment & testing guide (GitHub Codespaces + an empty AWS account)
 
-Time needed: ~1.5 hours (most of it is waiting for RDS and the first pipeline run).
-Commands are for **Windows PowerShell**; they work the same in bash/macOS except where noted.
+Everything runs inside a **GitHub Codespace** (a Linux VM in the browser) and in AWS, so nothing needs to be installed
+on your own computer. Time needed: ~1.5 hours, most of it waiting for RDS and the first pipeline run.
 
----
-
-## 0. Prerequisites
-
-| Tool | Check | Install |
-|---|---|---|
-| Git | `git --version` | https://git-scm.com |
-| Node.js 22 LTS | `node -v` | `winget install OpenJS.NodeJS.LTS` (reopen the terminal afterwards) |
-| AWS CLI v2 | `aws --version` | https://aws.amazon.com/cli/ |
-| Terraform ≥ 1.6 | `terraform -version` | `winget install Hashicorp.Terraform` |
-| GitHub CLI (optional) | `gh --version` | `winget install GitHub.cli` |
-
-Docker is **not** needed locally: GitHub Actions builds and pushes the container image.
+The codespace comes with Node.js 22, AWS CLI v2, Terraform and GitHub CLI preinstalled
+([.devcontainer/devcontainer.json](../.devcontainer/devcontainer.json)), and runs `npm install` for all three apps automatically.
 
 ---
 
-## 1. Prepare the AWS account (one time)
+## 1. Prepare the AWS account (AWS console, one time)
 
-1. Sign in to the AWS console as the **root user** → top-right account menu → **Security credentials** → enable **MFA**.
-2. **Billing → Budgets → Create budget → Zero-spend / Monthly cost budget** (e.g. $10) with your e-mail. This warns you before you spend money.
-3. Create an admin identity for your laptop (Terraform needs broad rights to create IAM roles, VPCs…):
+1. Sign in as the **root user** → account menu (top right) → **Security credentials** → enable **MFA**.
+2. **Billing and Cost Management → Budgets → Create budget** → *Monthly cost budget*, $10, your e-mail.
+3. Create an admin identity for Terraform (it creates VPCs, databases, IAM roles…):
    - **IAM → Users → Create user** → name `deployer` → *Attach policies directly* → `AdministratorAccess` → Create.
-   - Open the user → **Security credentials → Create access key → Command Line Interface (CLI)** → copy the key ID and secret.
-   - *GitHub Actions never uses this key; it uses OIDC (step 5). Delete the key after the assessment.*
-4. Configure the CLI:
+   - Open the user → **Security credentials → Create access key → Command Line Interface (CLI)** → copy both values.
+   - *These keys are only used inside your codespace. GitHub Actions never uses them; it uses OIDC (step 6).
+     Delete the key when the assessment is over.*
 
-```powershell
-aws configure
-# AWS Access Key ID:     <from step 3>
-# AWS Secret Access Key: <from step 3>
-# Default region name:   us-east-1
-# Default output format: json
-aws sts get-caller-identity   # should print your account id and the deployer user
+---
+
+## 2. Store the AWS keys as Codespaces secrets (GitHub, one time)
+
+On github.com, signed in with the account that owns the repo:
+**Settings (your profile) → Codespaces → Secrets → New secret** - create three secrets and give each one access to the
+`graphql-serverless-aws` repository:
+
+| Name | Value |
+|---|---|
+| `AWS_ACCESS_KEY_ID` | from step 1.3 |
+| `AWS_SECRET_ACCESS_KEY` | from step 1.3 |
+| `AWS_DEFAULT_REGION` | `us-east-1` |
+
+They are injected as environment variables into every codespace of that repo, so `aws`, `terraform` and `serverless`
+pick them up automatically, and they are never written to a file in the repo.
+
+---
+
+## 3. Open the codespace
+
+Repo page → **Code → Codespaces → Create codespace on main** (2-core is enough).
+Wait for the "postCreateCommand" to finish (`npm install` ×3), then in the terminal:
+
+```bash
+aws sts get-caller-identity      # must show your account id and user/deployer
+node -v && terraform -version
+```
+
+If `aws sts` fails: the secrets were added after the codespace was created → **Command Palette → Codespaces: Rebuild Container**.
+
+Run the tests once:
+
+```bash
+(cd backend && npm test) && (cd graphql-server && npm test) && (cd frontend && npm test && npm run build)
+git add -A && git commit -m "Add npm lockfiles" && git push   # commits the package-lock.json files
 ```
 
 ---
 
-## 2. Install dependencies and run the tests locally
+## 4. Remote Terraform state (one time)
 
-```powershell
-cd backend;        npm install; npm test; npm run build; cd ..
-cd graphql-server; npm install; npm test; npm run build; cd ..
-cd frontend;       npm install; npm test; npm run build; cd ..
+Codespaces are deleted after a period of inactivity, so Terraform state must not live inside it.
+This creates a private, versioned, encrypted S3 bucket and `infra/backend.hcl`:
+
+```bash
+bash scripts/bootstrap-tf-state.sh
 ```
 
-`npm install` creates `package-lock.json` files; commit them (CI then uses the faster, reproducible `npm ci`).
+(If you ever open a new codespace, just run this script again - it reuses the existing bucket.)
 
 ---
 
-## 3. Create the GitHub repository and push
+## 5. Provision the infrastructure
 
-```powershell
-git init -b main
-git add .
-git commit -m "GraphQL serverless architecture on AWS"
-gh repo create graphql-serverless-aws --public --source . --push
-```
-
-(Without `gh`: create an empty repo on github.com, then `git remote add origin https://github.com/<you>/graphql-serverless-aws.git` and `git push -u origin main`.)
-
-The first push triggers the **Deploy** workflow. It will fail at the AWS step because the infrastructure and the
-`AWS_ROLE_ARN` secret don't exist yet - that's expected. CI (tests/validation) should already be green.
-
----
-
-## 4. Provision the infrastructure with Terraform
-
-```powershell
+```bash
 cd infra
-Copy-Item terraform.tfvars.example terraform.tfvars
-notepad terraform.tfvars    # set github_repo = "<your-github-user>/graphql-serverless-aws" and alert_email
-terraform init
+cp terraform.tfvars.example terraform.tfvars
+code terraform.tfvars
+#   github_repo = "<your-github-username>/graphql-serverless-aws"   <- EXACTLY the repo owner/name
+#   alert_email = "<your e-mail>"
+terraform init -backend-config=backend.hcl
 terraform plan
-terraform apply             # type 'yes'; takes ~10-15 min (RDS + CloudFront)
+terraform apply          # type 'yes' - ~10-15 minutes (RDS + CloudFront)
+terraform output
 ```
 
-When it finishes:
-
+Then:
 - **Confirm the SNS e-mail** ("AWS Notification - Subscription Confirmation") so alarms reach you.
-- Note the outputs: `terraform output`
+- `terraform.tfvars` is git-ignored. Keep a copy of its two values somewhere; you only need them again in a new codespace.
 
-> The ECS service starts before any image exists, so its first tasks fail with "image not found" and the
-> "no running tasks" alarm may e-mail you. This fixes itself after the first pipeline run (step 6).
+> The ECS service is created before any container image exists, so its first tasks fail ("image not found") and the
+> *no running tasks* alarm may e-mail you. This fixes itself with the first pipeline run (step 7).
 
 ---
 
-## 5. Connect GitHub Actions to AWS (OIDC - no stored AWS keys)
+## 6. Connect GitHub Actions to AWS (OIDC, no stored AWS keys)
 
-```powershell
+```bash
 terraform output -raw github_actions_role_arn
 ```
 
-In GitHub: **Settings → Secrets and variables → Actions**
+Repo → **Settings → Secrets and variables → Actions**:
 
-| Type | Name | Value |
+| Tab | Name | Value |
 |---|---|---|
-| Secret | `AWS_ROLE_ARN` | the role ARN above |
-| Variable | `AWS_REGION` | `us-east-1` |
+| Secrets | `AWS_ROLE_ARN` | the role ARN above |
+| Variables | `AWS_REGION` | `us-east-1` |
 
-Optional but recommended: **Settings → Environments → production → Required reviewers** (manual approval gate before deploys).
-
----
-
-## 6. Deploy
-
-GitHub → **Actions → Deploy → Run workflow** (or push any commit to `main`).
-
-Pipeline order: `validate` → `deploy-graphql-server` → `deploy-backend` (+ DB migration + smoke test) → `deploy-frontend`.
-The first run takes ~10 minutes.
+(These are *Actions* secrets, separate from the *Codespaces* secrets in step 2.)
+Optional: **Settings → Environments → production → Required reviewers** = manual approval before each deploy.
 
 ---
 
-## 7. Test the deployment
+## 7. Deploy
 
-1. **Website:** open `terraform output -raw frontend_url` (an `https://…cloudfront.net` URL).
+Repo → **Actions → Deploy → Run workflow** (or push any commit to `main`).
+
+Order: `validate` → `deploy-graphql-server` → `deploy-backend` (+ DB migration + smoke test) → `deploy-frontend`.
+First run ≈ 10 minutes. Make the repository **public** so Actions minutes are unlimited (private repos get 2,000 min/month).
+
+---
+
+## 8. Test the deployment
+
+1. **Website:** `terraform -chdir=infra output -raw frontend_url` → open the `https://…cloudfront.net` URL.
    - *Health* card: `status ok`, `Lambda → RDS ok`, `Lambda → Fargate ok`.
-   - Create an item → it appears in the list; *Stats* shows the count and the Fargate task that served it.
-   - Open the site in **two tabs**, create/delete an item in one → the other updates live (subscription).
-2. **API from the terminal:**
+   - Create an item → it appears; *Stats* shows the count and the Fargate task that served it.
+   - Open the site in **two browser tabs**; create/delete in one → the other updates live (GraphQL subscription).
+2. **API from the codespace terminal:**
 
-```powershell
-$api = aws cloudformation describe-stacks --stack-name graphql-demo-backend-prod --query "Stacks[0].Outputs[?OutputKey=='GraphqlHttpEndpoint'].OutputValue" --output text
-$body = '{"query":"{ health { status database graphqlServer } items { id name } stats { totalItems servedBy } }"}'
-Invoke-RestMethod -Method Post -Uri $api -ContentType 'application/json' -Body $body | ConvertTo-Json -Depth 5
+```bash
+API=$(aws cloudformation describe-stacks --stack-name graphql-demo-backend-prod \
+  --query "Stacks[0].Outputs[?OutputKey=='GraphqlHttpEndpoint'].OutputValue" --output text)
+curl -s -X POST "$API" -H 'content-type: application/json' \
+  -d '{"query":"{ health { status database graphqlServer } items { id name } stats { totalItems servedBy } }"}' | jq
+curl -s -X POST "$API" -H 'content-type: application/json' \
+  -d '{"query":"mutation { createItem(name: \"From curl\") { id name } }"}' | jq
 ```
 
-3. **Subscriptions from the terminal** (optional): `npx wscat -c <GraphqlWsEndpoint>` then send
-   `{"action":"subscribe","id":"1","query":"subscription { itemCreated { id name } }"}` and create an item in the browser.
+3. **Subscriptions from the terminal:**
+
+```bash
+WS=$(aws cloudformation describe-stacks --stack-name graphql-demo-backend-prod \
+  --query "Stacks[0].Outputs[?OutputKey=='GraphqlWsEndpoint'].OutputValue" --output text)
+npx --yes wscat -c "$WS"
+> {"action":"subscribe","id":"1","query":"subscription { itemCreated { id name } }"}
+# now create an item in the browser -> the event appears here
+```
+
 4. **Security checks:**
-   - RDS endpoint is not reachable from the internet (`publicly_accessible = false`, private subnets).
-   - The Fargate service has no public IP; its SG only accepts port 4000 from the Lambda SG.
-   - `https://<bucket>.s3.amazonaws.com/index.html` returns **AccessDenied** (only CloudFront can read).
-5. **Monitoring:** open `terraform output -raw cloudwatch_dashboard_url`; CloudWatch → Alarms lists all alarms.
+   - RDS: console shows *Publicly accessible: No*; endpoint is in private subnets.
+   - ECS task: no public IP; its security group accepts port 4000 from the Lambda SG only.
+   - `curl -s https://$(terraform -chdir=infra output -raw frontend_bucket).s3.amazonaws.com/index.html` → `AccessDenied`.
+5. **Monitoring:** `terraform -chdir=infra output -raw cloudwatch_dashboard_url`; test the alert e-mail:
+   `aws cloudwatch set-alarm-state --alarm-name graphql-demo-prod-rds-cpu-high --state-value ALARM --state-reason test`
+6. **Rollback demo:** see [MONITORING-AND-ROLLBACK.md](MONITORING-AND-ROLLBACK.md#demonstrating-a-rollback).
+
+---
+
+## Saving Codespaces hours
+
+- Stop the codespace when you're not using it (**github.com/codespaces → … → Stop**). Default idle timeout is 30 min.
+- You don't need the codespace running while GitHub Actions deploys.
+- Commit and push often - an uncommitted change only lives in that codespace.
 
 ---
 
@@ -143,27 +170,26 @@ Invoke-RestMethod -Method Post -Uri $api -ContentType 'application/json' -Body $
 
 | Symptom | Fix |
 |---|---|
-| `terraform apply`: CloudFront "Your account must be verified" | New accounts sometimes need verification: AWS Support → *Account and billing* case asking to enable CloudFront. Re-run apply afterwards. |
-| `terraform apply`: ECS "Unable to assume the service linked role" | First ECS use in a new account - simply run `terraform apply` again. |
-| RDS error about backup retention / free tier | Keep `backup_retention_period = 1` (already set). |
-| GitHub Actions: `Not authorized to perform sts:AssumeRoleWithWebIdentity` | `github_repo` in `terraform.tfvars` must exactly match `owner/repo`; re-apply. Check the secret `AWS_ROLE_ARN`. |
-| GitHub Actions: `AccessDenied` on a specific API during `serverless deploy` | Add that action to `infra/github-oidc.tf` and re-apply. Emergency only: `ci_use_admin_policy = true`. |
-| Health shows `database: error: self-signed certificate` | Set `DB_SSL: require` in `serverless.yml` (encrypts but skips CA validation) and redeploy. |
-| Health shows `graphqlServer: error` | ECS → cluster → service → *Tasks / Events*; logs in `/ecs/graphql-demo-prod/graphql-server`. |
-| Lambda timeout calling AWS APIs | NAT gateway disabled - keep `enable_nat_gateway = true`. |
+| `aws sts get-caller-identity` → *Unable to locate credentials* | Codespaces secrets missing / not granted to this repo → add them, then *Rebuild Container*. |
+| `terraform apply`: CloudFront "Your account must be verified" | New accounts may need verification: AWS Support → *Account and billing* case asking to enable CloudFront. Re-run apply. |
+| `terraform apply`: ECS "Unable to assume the service linked role" | First ECS use in a new account - run `terraform apply` again. |
+| `terraform init` asks for a bucket | Run `bash scripts/bootstrap-tf-state.sh` first and pass `-backend-config=backend.hcl`. |
+| Actions: `Not authorized to perform sts:AssumeRoleWithWebIdentity` | `github_repo` in `terraform.tfvars` must exactly match `owner/repo` (case-sensitive); fix and `terraform apply`. Check the `AWS_ROLE_ARN` Actions secret. |
+| Actions: `AccessDenied` for some API during `serverless deploy` | Add that action to `infra/github-oidc.tf` and re-apply. Emergency only: `ci_use_admin_policy = true`. |
+| Health shows `database: error: … certificate …` | In `backend/serverless.yml` set `DB_SSL: require` (encrypted, CA not verified) and redeploy. |
+| Health shows `graphqlServer: error` | ECS → cluster `graphql-demo-prod` → service → *Events / Tasks*; logs in `/ecs/graphql-demo-prod/graphql-server`. |
 
 ---
 
 ## Teardown
 
-Run this after the assessment is reviewed to stop all charges:
+After the assessment has been reviewed, from a codespace:
 
-```powershell
-cd backend
-npx serverless remove --stage prod --region us-east-1
-cd ..\infra
-terraform destroy
+```bash
+cd backend && npx serverless remove --stage prod --region us-east-1
+cd ../infra && terraform destroy
 ```
 
-Lambda network interfaces can take 20-40 minutes to be released; if `terraform destroy` fails on a subnet or
-security group, wait and run it again. Finally delete the `deployer` access key in IAM.
+Lambda network interfaces can take 20-40 minutes to be released; if `terraform destroy` fails on a subnet or security
+group, wait and run it again. Then in the AWS console empty and delete the `graphql-demo-tfstate-<account-id>` bucket,
+and delete the `deployer` access key in IAM.

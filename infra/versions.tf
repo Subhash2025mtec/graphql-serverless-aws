@@ -1,5 +1,5 @@
 terraform {
-  required_version = ">= 1.6"
+  required_version = ">= 1.10"
 
   required_providers {
     aws = {
@@ -12,14 +12,10 @@ terraform {
     }
   }
 
-  # Local state keeps the first run simple. For a team, move state to S3:
-  # backend "s3" {
-  #   bucket       = "<your-state-bucket>"
-  #   key          = "graphql-demo/terraform.tfstate"
-  #   region       = "us-east-1"
-  #   use_lockfile = true
-  #   encrypt      = true
-  # }
+  # Remote state in a private, versioned, encrypted S3 bucket with native S3 locking.
+  # Values come from infra/backend.hcl, created by scripts/bootstrap-tf-state.sh:
+  #   terraform init -backend-config=backend.hcl
+  backend "s3" {}
 }
 
 provider "aws" {

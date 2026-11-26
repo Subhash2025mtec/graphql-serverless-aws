@@ -77,6 +77,8 @@ flowchart LR
 ├── graphql-server/   Private GraphQL server for ECS Fargate (TypeScript, Dockerfile)
 ├── frontend/         React + Vite app
 ├── .github/workflows ci.yml, deploy.yml (auto rollback), rollback.yml (manual)
+├── .devcontainer/    GitHub Codespaces environment (Node 22, AWS CLI, Terraform, gh)
+├── scripts/          bootstrap-tf-state.sh (remote state bucket), install-deps.sh
 └── docs/             Deployment guide, security/IAM, CI/CD, database, monitoring & rollback
 ```
 
@@ -100,12 +102,14 @@ flowchart LR
 
 ## Quick start
 
-Full step-by-step instructions (from an empty AWS account): **[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)**
+Full step-by-step instructions (from an empty AWS account, using GitHub Codespaces): **[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)**
 
 ```bash
-# 1. Infrastructure (run once, from your machine)
-cd infra && cp terraform.tfvars.example terraform.tfvars   # edit values
-terraform init && terraform apply
+# 0. Open in GitHub Codespaces (tools preinstalled via .devcontainer), AWS keys as Codespaces secrets
+# 1. Infrastructure (run once)
+bash scripts/bootstrap-tf-state.sh                          # S3 bucket for Terraform state
+cd infra && cp terraform.tfvars.example terraform.tfvars    # edit values
+terraform init -backend-config=backend.hcl && terraform apply
 
 # 2. GitHub: secret AWS_ROLE_ARN = terraform output github_actions_role_arn
 # 3. Push to main -> GitHub Actions deploys ECS, Lambda and the frontend

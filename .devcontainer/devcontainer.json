@@ -1,0 +1,32 @@
+{
+  "name": "graphql-serverless-aws",
+  "image": "mcr.microsoft.com/devcontainers/javascript-node:1-22-bookworm",
+  "features": {
+    "ghcr.io/devcontainers/features/aws-cli:1": {},
+    "ghcr.io/devcontainers/features/terraform:1": {},
+    "ghcr.io/devcontainers/features/github-cli:1": {}
+  },
+  "hostRequirements": {
+    "cpus": 2
+  },
+  "postCreateCommand": "bash scripts/install-deps.sh",
+  "secrets": {
+    "AWS_ACCESS_KEY_ID": {
+      "description": "Access key of the IAM user that runs Terraform (not used by GitHub Actions)"
+    },
+    "AWS_SECRET_ACCESS_KEY": {
+      "description": "Secret key of the same IAM user"
+    },
+    "AWS_DEFAULT_REGION": {
+      "description": "AWS region, e.g. us-east-1"
+    }
+  },
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "hashicorp.terraform",
+        "github.vscode-github-actions"
+      ]
+    }
+  }
+}
