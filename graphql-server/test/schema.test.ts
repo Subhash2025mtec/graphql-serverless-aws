@@ -2,9 +2,15 @@ import { createYoga } from 'graphql-yoga';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const query = vi.fn();
-vi.mock('../src/db', () => ({ query: (...args: unknown[]) => query(...args), closePool: vi.fn() }));
+// Simulated DB outage. Kept outside vi.fn(): Vitest records errors thrown by mocks
+// against the running test even when the code under test handles them.
+const db = { failWith: null as Error | null };
+vi.mock('../src/db', () => ({
+  query: (...args: unknown[]) => (db.failWith ? Promise.reject(db.failWith) : query(...args)),
+  closePool: vi.fn(),
+}));
 
-const { schema, resolvers, validateItemInput } = await import('../src/schema');
+const { schema, validateItemInput } = await import('../src/schema');
 const yoga = createYoga({ schema, maskedErrors: { isDev: false } });
 
 async function run(source: string, variables?: Record<string, unknown>) {
@@ -16,7 +22,10 @@ async function run(source: string, variables?: Record<string, unknown>) {
   return res.json();
 }
 
-beforeEach(() => query.mockReset());
+beforeEach(() => {
+  query.mockReset();
+  db.failWith = null;
+});
 
 describe('validateItemInput', () => {
   it('trims and normalises values', () => {
@@ -46,24 +55,12 @@ describe('private GraphQL server', () => {
   });
 
   it('masks database errors', async () => {
-    query.mockImplementation(() => {
-      throw new Error('connection refused 10.0.0.1');
-    });
-    const err = await resolvers.Query.items(undefined, {}).catch((e: unknown) => e);
-    expect((err as Error).message).toBe('Internal server error');
-    expect(JSON.stringify(err)).not.toContain('10.0.0.1');
-  });
-
-  it('diagnostic: yoga response for a failing resolver', async () => {
-    query.mockImplementation(() => {
-      throw new Error('db down');
-    });
-    try {
-      const body = await run('{ items { id } }');
-      console.log('YOGA-DIAG body', JSON.stringify(body));
-    } catch (e) {
-      console.log('YOGA-DIAG threw', (e as Error)?.constructor?.name, (e as Error)?.message, (e as Error)?.stack);
-    }
+    db.failWith = new Error('connection refused 10.0.0.1');
+    const body = await run('{ items { id } }');
+    expect(body.data).toBeNull();
+    expect(body.errors[0].message).toBe('Internal server error');
+    expect(body.errors[0].extensions.code).toBe('INTERNAL_SERVER_ERROR');
+    expect(JSON.stringify(body)).not.toContain('10.0.0.1');
   });
 
   it('rejects invalid ids without touching the database', async () => {
