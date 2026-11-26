@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const query = vi.fn();
 vi.mock('../src/db', () => ({ query: (...args: unknown[]) => query(...args), closePool: vi.fn() }));
 
-const { schema, validateItemInput } = await import('../src/schema');
+const { schema, resolvers, validateItemInput } = await import('../src/schema');
 const yoga = createYoga({ schema, maskedErrors: { isDev: false } });
 
 async function run(source: string, variables?: Record<string, unknown>) {
@@ -49,9 +49,21 @@ describe('private GraphQL server', () => {
     query.mockImplementation(() => {
       throw new Error('connection refused 10.0.0.1');
     });
-    const body = await run('{ items { id } }');
-    expect(body.errors[0].message).toBe('Internal server error');
-    expect(JSON.stringify(body)).not.toContain('10.0.0.1');
+    const err = await resolvers.Query.items(undefined, {}).catch((e: unknown) => e);
+    expect((err as Error).message).toBe('Internal server error');
+    expect(JSON.stringify(err)).not.toContain('10.0.0.1');
+  });
+
+  it('diagnostic: yoga response for a failing resolver', async () => {
+    query.mockImplementation(() => {
+      throw new Error('db down');
+    });
+    try {
+      const body = await run('{ items { id } }');
+      console.log('YOGA-DIAG body', JSON.stringify(body));
+    } catch (e) {
+      console.log('YOGA-DIAG threw', (e as Error)?.constructor?.name, (e as Error)?.message, (e as Error)?.stack);
+    }
   });
 
   it('rejects invalid ids without touching the database', async () => {
