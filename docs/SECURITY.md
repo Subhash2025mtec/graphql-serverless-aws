@@ -22,8 +22,13 @@ The GitHub trust policy (`token.actions.githubusercontent.com:sub`):
 ```
 repo:<owner>/<repo>:ref:refs/heads/main
 repo:<owner>/<repo>:environment:production
+repo:<owner>@<ownerId>/<repo>@<repoId>:ref:refs/heads/main          # GitHub immutable subject
+repo:<owner>@<ownerId>/<repo>@<repoId>:environment:production
 ```
 
+GitHub now issues **immutable subject claims** that embed the numeric owner and repository IDs
+(`github_owner_id` / `github_repo_id` in Terraform). Even if the account were renamed and someone re-registered
+the old name with a same-named repository, the IDs would not match, so they could not deploy.
 Pull requests from forks or other branches cannot assume the role.
 
 **Known trade-off:** CloudFormation runs with the caller's permissions, so `cloudformation:*` is allowed on `*` and the real
