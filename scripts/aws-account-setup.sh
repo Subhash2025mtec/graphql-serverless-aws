@@ -7,7 +7,7 @@
 # Creates:
 #   - IAM user "deployer"          (AdministratorAccess) -> used only by Terraform inside the Codespace
 #   - IAM user "readonly-auditor"  (ReadOnlyAccess)      -> for reviewing the deployment, cannot change anything
-#   - A $10/month cost budget that e-mails you at 80% actual and 100% forecasted spend
+#   - A $10/month cost budget (credits excluded) that e-mails you at $1 / $5 / $8 actual and $10 forecasted spend
 # and prints one access key per user. GitHub Actions does NOT use these keys (it uses OIDC).
 set -euo pipefail
 
@@ -43,6 +43,17 @@ new_key() {
     --query 'AccessKey.[AccessKeyId,SecretAccessKey]' --output text
 }
 
+# E-mail at $1, $5 and $8 actual spend and when the month is forecast to exceed $10.
+# Credits are excluded so real usage is visible even while free-plan credits pay for it.
+budget_alerts() {
+  local email="$1" out="" sep=""
+  for spec in ACTUAL:10 ACTUAL:50 ACTUAL:80 FORECASTED:100; do
+    out+="$sep{\"Notification\":{\"NotificationType\":\"${spec%%:*}\",\"ComparisonOperator\":\"GREATER_THAN\",\"Threshold\":${spec##*:},\"ThresholdType\":\"PERCENTAGE\"},\"Subscribers\":[{\"SubscriptionType\":\"EMAIL\",\"Address\":\"$email\"}]}"
+    sep=","
+  done
+  echo "[$out]"
+}
+
 ensure_user deployer AdministratorAccess
 ensure_user readonly-auditor ReadOnlyAccess
 
@@ -51,13 +62,8 @@ if aws budgets describe-budget --account-id "$ACCOUNT_ID" --budget-name monthly-
   echo "Budget monthly-10-usd already exists"
 else
   aws budgets create-budget --account-id "$ACCOUNT_ID" \
-    --budget '{"BudgetName":"monthly-10-usd","BudgetLimit":{"Amount":"10","Unit":"USD"},"TimeUnit":"MONTHLY","BudgetType":"COST"}' \
-    --notifications-with-subscribers "[
-      {\"Notification\":{\"NotificationType\":\"ACTUAL\",\"ComparisonOperator\":\"GREATER_THAN\",\"Threshold\":80,\"ThresholdType\":\"PERCENTAGE\"},
-       \"Subscribers\":[{\"SubscriptionType\":\"EMAIL\",\"Address\":\"$EMAIL\"}]},
-      {\"Notification\":{\"NotificationType\":\"FORECASTED\",\"ComparisonOperator\":\"GREATER_THAN\",\"Threshold\":100,\"ThresholdType\":\"PERCENTAGE\"},
-       \"Subscribers\":[{\"SubscriptionType\":\"EMAIL\",\"Address\":\"$EMAIL\"}]}
-    ]"
+    --budget '{"BudgetName":"monthly-10-usd","BudgetLimit":{"Amount":"10","Unit":"USD"},"TimeUnit":"MONTHLY","BudgetType":"COST","CostTypes":{"IncludeCredit":false,"IncludeRefund":false}}' \
+    --notifications-with-subscribers "$(budget_alerts "$EMAIL")"
   echo "Created budget monthly-10-usd (alerts to $EMAIL)"
 fi
 
