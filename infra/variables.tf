@@ -21,6 +21,18 @@ variable "github_repo" {
   type        = string
 }
 
+variable "github_owner_id" {
+  description = "Numeric GitHub user/org ID of the repo owner. Needed when GitHub issues immutable OIDC subjects (repo:owner@ID/name@ID:...). Find it with: gh api repos/OWNER/REPO --jq .owner.id"
+  type        = string
+  default     = ""
+}
+
+variable "github_repo_id" {
+  description = "Numeric GitHub repository ID (gh api repos/OWNER/REPO --jq .id). Used with github_owner_id."
+  type        = string
+  default     = ""
+}
+
 variable "alert_email" {
   description = "E-mail address that receives CloudWatch alarm notifications (confirm the SNS subscription mail)."
   type        = string

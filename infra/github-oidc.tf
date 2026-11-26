@@ -11,6 +11,20 @@ resource "aws_iam_openid_connect_provider" "github" {
 
 locals {
   github_oidc_provider_arn = var.create_github_oidc_provider ? aws_iam_openid_connect_provider.github[0].arn : "arn:aws:iam::${local.account_id}:oidc-provider/token.actions.githubusercontent.com"
+
+  github_owner = split("/", var.github_repo)[0]
+  github_name  = split("/", var.github_repo)[1]
+
+  # Classic subject (repo:owner/name) plus, when IDs are known, GitHub's immutable subject
+  # (repo:owner@ownerId/name@repoId) which cannot be hijacked by re-registering a renamed repo.
+  github_sub_prefixes = compact([
+    "repo:${var.github_repo}",
+    var.github_owner_id != "" && var.github_repo_id != "" ? "repo:${local.github_owner}@${var.github_owner_id}/${local.github_name}@${var.github_repo_id}" : "",
+  ])
+
+  github_allowed_subjects = flatten([
+    for prefix in local.github_sub_prefixes : ["${prefix}:ref:refs/heads/main", "${prefix}:environment:production"]
+  ])
 }
 
 data "aws_iam_policy_document" "github_assume" {
@@ -32,10 +46,7 @@ data "aws_iam_policy_document" "github_assume" {
     condition {
       test     = "StringLike"
       variable = "token.actions.githubusercontent.com:sub"
-      values = [
-        "repo:${var.github_repo}:ref:refs/heads/main",
-        "repo:${var.github_repo}:environment:production",
-      ]
+      values   = local.github_allowed_subjects
     }
   }
 }

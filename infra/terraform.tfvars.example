@@ -3,6 +3,11 @@ aws_region  = "us-east-1"
 github_repo = "YOUR_GITHUB_USERNAME/graphql-serverless-aws"
 alert_email = "you@example.com"
 
+# GitHub now signs OIDC tokens with immutable subjects (repo:owner@ID/name@ID). Get the IDs with:
+#   gh api repos/OWNER/REPO --jq '"owner_id=\(.owner.id) repo_id=\(.id)"'
+github_owner_id = "0000000"
+github_repo_id  = "0000000000"
+
 # Optional knobs
 # enable_nat_gateway       = true
 # db_instance_class        = "db.t4g.micro"
