@@ -11,6 +11,17 @@ A production-style, cost-optimised GraphQL platform on AWS:
 - **Auto scaling** for Lambda, ECS and RDS storage, and **automated rollback** at every stage
 - All infrastructure as code (**Terraform**), validated in CI
 
+## Live demo
+
+| | |
+|---|---|
+| Web app (S3 + CloudFront) | https://d1y1g8n6qzku95.cloudfront.net |
+| GraphQL HTTPS endpoint | https://14nx879ay1.execute-api.us-east-1.amazonaws.com/graphql |
+| GraphQL subscriptions (WebSocket) | wss://w3dti0qaxc.execute-api.us-east-1.amazonaws.com/prod |
+| CI/CD runs | [GitHub Actions](../../actions) |
+
+Try it: open the web app in two tabs and create or delete an item in one - the other updates live through the subscription.
+
 ## Architecture
 
 ```mermaid

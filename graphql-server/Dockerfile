@@ -1,5 +1,8 @@
+# Official Node.js image; CI can switch to an equivalent mirror if a registry throttles it.
+ARG NODE_IMAGE=public.ecr.aws/docker/library/node:22-alpine
+
 # ---------- build stage ----------
-FROM public.ecr.aws/docker/library/node:22-alpine AS build
+FROM ${NODE_IMAGE} AS build
 WORKDIR /app
 COPY package*.json ./
 RUN if [ -f package-lock.json ]; then npm ci --no-audit --no-fund; else npm install --no-audit --no-fund; fi
@@ -8,7 +11,7 @@ COPY src ./src
 RUN npm run build && npm prune --omit=dev
 
 # ---------- runtime stage ----------
-FROM public.ecr.aws/docker/library/node:22-alpine
+FROM ${NODE_IMAGE}
 ENV NODE_ENV=production \
     PORT=4000 \
     NODE_EXTRA_CA_CERTS=/app/rds-ca.pem

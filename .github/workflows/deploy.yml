@@ -71,13 +71,7 @@ jobs:
       - name: Build and push image to ECR
         run: |
           aws ecr get-login-password | docker login --username AWS --password-stdin "${ECR_REPO%%/*}"
-          # Public base-image registries occasionally throttle shared CI runners (HTTP 429) - retry with backoff.
-          for attempt in 1 2 3 4; do
-            docker build -t "$ECR_REPO:$GITHUB_SHA" -t "$ECR_REPO:latest" graphql-server && break
-            if [ "$attempt" -eq 4 ]; then echo "::error::docker build failed after 4 attempts"; exit 1; fi
-            echo "::warning::docker build attempt $attempt failed - retrying in $((attempt * 30))s"
-            sleep $((attempt * 30))
-          done
+          bash scripts/docker-build.sh graphql-server "$ECR_REPO:$GITHUB_SHA" "$ECR_REPO:latest"
           docker push "$ECR_REPO:$GITHUB_SHA"
           docker push "$ECR_REPO:latest"
 
