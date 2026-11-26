@@ -207,7 +207,7 @@ npx --yes wscat -c "$WS"
 | Symptom | Fix |
 |---|---|
 | `aws sts get-caller-identity` → *Unable to locate credentials* | Codespaces secrets missing / not granted to this repo → add them, then *Rebuild Container*. |
-| `terraform apply`: CloudFront "Your account must be verified" | New accounts may need verification: AWS Support → *Account and billing* case asking to enable CloudFront. Re-run apply. |
+| `terraform apply`: CloudFront "Your account must be verified" | New accounts are blocked from CloudFront until AWS Support verifies them (open an *Account and billing* case with the error text). Meanwhile add `frontend_hosting = "amplify"` to `terraform.tfvars` and re-apply - the frontend is served by AWS Amplify Hosting (managed CDN + TLS) and the pipeline switches automatically. Once CloudFront is enabled, set it back to `"cloudfront"`, apply, and re-run Deploy. |
 | `terraform apply`: ECS "Unable to assume the service linked role" | First ECS use in a new account - run `terraform apply` again. |
 | `terraform init` asks for a bucket | Run `bash scripts/bootstrap-tf-state.sh` first and pass `-backend-config=backend.hcl`. |
 | Actions: `Not authorized to perform sts:AssumeRoleWithWebIdentity` | `github_repo` in `terraform.tfvars` must exactly match `owner/repo` (case-sensitive); fix and `terraform apply`. Check the `AWS_ROLE_ARN` Actions secret. |

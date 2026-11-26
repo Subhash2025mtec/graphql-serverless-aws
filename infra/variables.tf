@@ -74,6 +74,17 @@ variable "use_fargate_spot" {
   default     = true
 }
 
+variable "frontend_hosting" {
+  description = "How the React app is served: 'cloudfront' (private S3 + CloudFront OAC) or 'amplify' (AWS Amplify Hosting, which manages its own CDN). Use 'amplify' while a new account is still waiting for CloudFront verification."
+  type        = string
+  default     = "cloudfront"
+
+  validation {
+    condition     = contains(["cloudfront", "amplify"], var.frontend_hosting)
+    error_message = "frontend_hosting must be \"cloudfront\" or \"amplify\"."
+  }
+}
+
 variable "domain_name" {
   description = "Optional custom domain for the frontend (leave empty to use the *.cloudfront.net domain + its SSL certificate)."
   type        = string

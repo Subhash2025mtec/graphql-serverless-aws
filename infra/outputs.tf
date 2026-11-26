@@ -37,8 +37,16 @@ output "graphql_server_internal_url" {
   value = local.graphql_server_url
 }
 
+output "frontend_hosting" {
+  value = var.frontend_hosting
+}
+
 output "cloudfront_distribution_id" {
-  value = aws_cloudfront_distribution.frontend.id
+  value = local.use_cloudfront ? aws_cloudfront_distribution.frontend[0].id : null
+}
+
+output "amplify_app_id" {
+  value = local.use_amplify ? aws_amplify_app.frontend[0].id : null
 }
 
 output "frontend_bucket" {

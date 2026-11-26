@@ -86,7 +86,7 @@ flowchart LR
 
 | Assessment requirement | Where |
 |---|---|
-| React frontend, cost-optimised, caching, access control, SSL | [infra/frontend.tf](infra/frontend.tf), [frontend/](frontend/): S3 (private, Block Public Access) + CloudFront OAC, `PriceClass_100`, CachingOptimized + immutable hashed assets, `redirect-to-https`, managed security headers, optional ACM custom domain |
+| React frontend, cost-optimised, caching, access control, SSL | [infra/frontend.tf](infra/frontend.tf), [frontend/](frontend/): S3 (private, Block Public Access) + CloudFront OAC, `PriceClass_100`, CachingOptimized + immutable hashed assets, `redirect-to-https`, managed security headers, optional ACM custom domain. Switchable to AWS Amplify Hosting (`frontend_hosting = "amplify"`) for accounts not yet verified for CloudFront |
 | Multiple Lambda functions in TypeScript for queries, mutations, subscriptions | [backend/src/handlers](backend/src/handlers): `graphql`, `wsConnect`, `wsMessage`, `wsDisconnect`, `migrate` |
 | SAM / Serverless Framework | [backend/serverless.yml](backend/serverless.yml) (Serverless Framework v3) |
 | Private GraphQL server on ECS Fargate | [graphql-server/](graphql-server/), [infra/ecs.tf](infra/ecs.tf): private subnets, no public IP, SG allows only Lambda, internal API key, non-root read-only container |

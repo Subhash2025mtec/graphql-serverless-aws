@@ -227,12 +227,21 @@ jobs:
             '{graphqlHttpUrl: $http, graphqlWsUrl: $ws, version: $v, stage: $s}' > dist/config.json
           cat dist/config.json
 
-      - name: Upload to S3 and invalidate CloudFront
+      - name: Read hosting parameters (SSM)
         run: |
           p() { aws ssm get-parameter --name "/$PROJECT/$STAGE/$1" --query Parameter.Value --output text; }
-          BUCKET=$(p frontend-bucket); DIST=$(p cloudfront-distribution-id); SITE=$(p frontend-url)
-          { echo "BUCKET=$BUCKET"; echo "DIST=$DIST"; echo "SITE=$SITE"; } >> "$GITHUB_ENV"
+          {
+            echo "HOSTING=$(p frontend-hosting)"
+            echo "BUCKET=$(p frontend-bucket)"
+            echo "DIST=$(p cloudfront-distribution-id)"
+            echo "AMPLIFY_APP=$(p amplify-app-id)"
+            echo "SITE=$(p frontend-url)"
+          } >> "$GITHUB_ENV"
 
+      # ---- Option 1: private S3 + CloudFront ----
+      - name: Upload to S3 and invalidate CloudFront
+        if: env.HOSTING == 'cloudfront'
+        run: |
           # Keep the currently live entry points as rollback targets
           aws s3 cp "s3://$BUCKET/index.html"  "s3://$BUCKET/_previous/index.html"  2>/dev/null || true
           aws s3 cp "s3://$BUCKET/config.json" "s3://$BUCKET/_previous/config.json" 2>/dev/null || true
@@ -246,6 +255,16 @@ jobs:
 
           aws cloudfront create-invalidation --distribution-id "$DIST" --paths /index.html /config.json > /dev/null
 
+      # ---- Option 2: AWS Amplify Hosting (release archives kept in the private S3 bucket) ----
+      - name: Deploy to Amplify Hosting
+        if: env.HOSTING == 'amplify'
+        run: |
+          PREV=$(aws s3 cp "s3://$BUCKET/_releases/live.txt" - 2>/dev/null || true)
+          echo "PREV_RELEASE=$PREV" >> "$GITHUB_ENV"
+          (cd dist && zip -qr "../release.zip" .)
+          aws s3 cp release.zip "s3://$BUCKET/_releases/$GITHUB_SHA.zip" --quiet
+          bash ../scripts/amplify-deploy.sh "$AMPLIFY_APP" main "s3://$BUCKET/_releases/$GITHUB_SHA.zip"
+
       - name: Smoke test website
         run: |
           for i in 1 2 3 4 5 6; do
@@ -256,8 +275,18 @@ jobs:
           done
           echo "::error::Frontend smoke test failed"; exit 1
 
+      - name: Record live release
+        if: env.HOSTING == 'amplify'
+        run: echo "$GITHUB_SHA" | aws s3 cp - "s3://$BUCKET/_releases/live.txt"
+
+      - name: Roll back Amplify release
+        if: failure() && env.HOSTING == 'amplify' && env.PREV_RELEASE != ''
+        run: |
+          bash ../scripts/amplify-deploy.sh "$AMPLIFY_APP" main "s3://$BUCKET/_releases/$PREV_RELEASE.zip"
+          echo "::warning::Frontend rolled back to release $PREV_RELEASE"
+
       - name: Roll back frontend entry points
-        if: failure() && env.BUCKET != ''
+        if: failure() && env.HOSTING == 'cloudfront' && env.BUCKET != ''
         run: |
           aws s3 cp "s3://$BUCKET/_previous/index.html"  "s3://$BUCKET/index.html"  --cache-control "no-cache" || true
           aws s3 cp "s3://$BUCKET/_previous/config.json" "s3://$BUCKET/config.json" --cache-control "no-cache" || true

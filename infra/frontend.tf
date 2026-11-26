@@ -71,9 +71,13 @@ data "aws_cloudfront_response_headers_policy" "security_headers" {
 
 locals {
   use_custom_domain = var.domain_name != "" && var.acm_certificate_arn != ""
+  use_cloudfront    = var.frontend_hosting == "cloudfront"
+  use_amplify       = var.frontend_hosting == "amplify"
 }
 
 resource "aws_cloudfront_distribution" "frontend" {
+  count = local.use_cloudfront ? 1 : 0
+
   enabled             = true
   is_ipv6_enabled     = true
   comment             = "${local.name} React frontend"
@@ -128,21 +132,25 @@ resource "aws_cloudfront_distribution" "frontend" {
 }
 
 # Only this CloudFront distribution may read the bucket; plain HTTP is denied.
+# (With Amplify hosting the bucket stays fully private and only stores release archives.)
 data "aws_iam_policy_document" "frontend_bucket" {
-  statement {
-    sid       = "AllowCloudFrontOAC"
-    actions   = ["s3:GetObject"]
-    resources = ["${aws_s3_bucket.frontend.arn}/*"]
+  dynamic "statement" {
+    for_each = local.use_cloudfront ? [1] : []
+    content {
+      sid       = "AllowCloudFrontOAC"
+      actions   = ["s3:GetObject"]
+      resources = ["${aws_s3_bucket.frontend.arn}/*"]
 
-    principals {
-      type        = "Service"
-      identifiers = ["cloudfront.amazonaws.com"]
-    }
+      principals {
+        type        = "Service"
+        identifiers = ["cloudfront.amazonaws.com"]
+      }
 
-    condition {
-      test     = "StringEquals"
-      variable = "AWS:SourceArn"
-      values   = [aws_cloudfront_distribution.frontend.arn]
+      condition {
+        test     = "StringEquals"
+        variable = "AWS:SourceArn"
+        values   = [aws_cloudfront_distribution.frontend[0].arn]
+      }
     }
   }
 
@@ -171,8 +179,66 @@ resource "aws_s3_bucket_policy" "frontend" {
   depends_on = [aws_s3_bucket_public_access_block.frontend]
 }
 
+############################################
+# Alternative frontend hosting: AWS Amplify Hosting (manual deployments, no Git connection).
+# Amplify serves the app through its own managed CDN with an *.amplifyapp.com TLS certificate,
+# so it also works while a new account is still waiting for CloudFront verification.
+############################################
+
+resource "aws_amplify_app" "frontend" {
+  count    = local.use_amplify ? 1 : 0
+  name     = "${local.name}-frontend"
+  platform = "WEB"
+
+  # SPA routing: every path that is not a static file returns index.html
+  custom_rule {
+    source = "</^[^.]+$|\\.(?!(css|gif|ico|jpg|jpeg|js|json|map|png|svg|txt|webp|woff|woff2|ttf)$)([^.]+$)/>"
+    target = "/index.html"
+    status = "200"
+  }
+
+  # Caching + security headers (same policy as the CloudFront setup)
+  custom_headers = <<-EOT
+    customHeaders:
+      - pattern: '**'
+        headers:
+          - key: Strict-Transport-Security
+            value: max-age=31536000; includeSubDomains
+          - key: X-Content-Type-Options
+            value: nosniff
+          - key: X-Frame-Options
+            value: DENY
+          - key: Referrer-Policy
+            value: strict-origin-when-cross-origin
+      - pattern: 'assets/**'
+        headers:
+          - key: Cache-Control
+            value: public, max-age=31536000, immutable
+      - pattern: 'index.html'
+        headers:
+          - key: Cache-Control
+            value: no-cache
+      - pattern: 'config.json'
+        headers:
+          - key: Cache-Control
+            value: no-cache
+  EOT
+}
+
+resource "aws_amplify_branch" "main" {
+  count             = local.use_amplify ? 1 : 0
+  app_id            = aws_amplify_app.frontend[0].id
+  branch_name       = "main"
+  stage             = "PRODUCTION"
+  enable_auto_build = false
+}
+
 locals {
-  frontend_url = local.use_custom_domain ? "https://${var.domain_name}" : "https://${aws_cloudfront_distribution.frontend.domain_name}"
+  frontend_url = (
+    local.use_custom_domain ? "https://${var.domain_name}" :
+    local.use_cloudfront ? "https://${aws_cloudfront_distribution.frontend[0].domain_name}" :
+    "https://main.${aws_amplify_app.frontend[0].default_domain}"
+  )
 }
 
 ############################################

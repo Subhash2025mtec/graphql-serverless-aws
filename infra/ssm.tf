@@ -17,7 +17,9 @@ locals {
     "graphql-server-url"         = local.graphql_server_url
     "frontend-url"               = local.frontend_url
     "frontend-bucket"            = aws_s3_bucket.frontend.bucket
-    "cloudfront-distribution-id" = aws_cloudfront_distribution.frontend.id
+    "frontend-hosting"           = var.frontend_hosting
+    "cloudfront-distribution-id" = local.use_cloudfront ? aws_cloudfront_distribution.frontend[0].id : "none"
+    "amplify-app-id"             = local.use_amplify ? aws_amplify_app.frontend[0].id : "none"
     "alerts-topic-arn"           = aws_sns_topic.alerts.arn
     "ecr-repo-url"               = aws_ecr_repository.server.repository_url
     "ecs-cluster"                = aws_ecs_cluster.main.name

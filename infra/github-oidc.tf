@@ -215,10 +215,22 @@ data "aws_iam_policy_document" "github_deploy" {
     resources = [aws_s3_bucket.frontend.arn, "${aws_s3_bucket.frontend.arn}/*"]
   }
 
-  statement {
-    sid       = "CloudFrontInvalidation"
-    actions   = ["cloudfront:CreateInvalidation", "cloudfront:GetInvalidation"]
-    resources = [aws_cloudfront_distribution.frontend.arn]
+  dynamic "statement" {
+    for_each = local.use_cloudfront ? [1] : []
+    content {
+      sid       = "CloudFrontInvalidation"
+      actions   = ["cloudfront:CreateInvalidation", "cloudfront:GetInvalidation"]
+      resources = [aws_cloudfront_distribution.frontend[0].arn]
+    }
+  }
+
+  dynamic "statement" {
+    for_each = local.use_amplify ? [1] : []
+    content {
+      sid       = "AmplifyManualDeployments"
+      actions   = ["amplify:StartDeployment", "amplify:GetJob", "amplify:ListJobs", "amplify:GetBranch", "amplify:GetApp"]
+      resources = [aws_amplify_app.frontend[0].arn, "${aws_amplify_app.frontend[0].arn}/*"]
+    }
   }
 }
 
