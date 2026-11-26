@@ -29,7 +29,7 @@ bash aws-account-setup.sh you@example.com
 |---|---|
 | IAM user `deployer` (`AdministratorAccess`) + access key | Terraform inside the codespace (creates VPC, RDS, IAM roles…) |
 | IAM user `readonly-auditor` (`ReadOnlyAccess`) + access key | Inspecting / verifying the deployment without being able to change it |
-| Budget `monthly-10-usd` | E-mail at 80 % of $1, $5, $8 actual and $10 forecasted spend (credits excluded) |
+| Budget `monthly-10-usd` | E-mail at $1, $5, $8 actual and $10 forecasted spend (credits excluded) |
 
 It prints the keys **once** - keep the CloudShell tab open until step 2 is done, then run `clear`.
 GitHub Actions never uses these keys; it uses OIDC (step 6). Delete both keys when the assessment is over.
