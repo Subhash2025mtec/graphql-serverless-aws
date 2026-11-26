@@ -1,5 +1,5 @@
 import { hostname } from 'node:os';
-import { createGraphQLError, createSchema, type GraphQLError } from 'graphql-yoga';
+import { createGraphQLError, createSchema } from 'graphql-yoga';
 import { query } from './db';
 
 export const typeDefs = /* GraphQL */ `
@@ -35,7 +35,7 @@ type ItemRow = {
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-function badInput(message: string): GraphQLError {
+function badInput(message: string) {
   // createGraphQLError uses the same graphql instance as yoga, so yoga shows it to clients unmasked.
   return createGraphQLError(message, { extensions: { code: 'BAD_USER_INPUT' } });
 }
