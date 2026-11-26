@@ -12,10 +12,11 @@ resource "aws_db_parameter_group" "postgres" {
   name   = "${local.name}-pg16"
   family = "postgres16"
 
-  # Reject any non-TLS connection.
+  # Reject any non-TLS connection (already the PostgreSQL 16 default; RDS treats it as reboot-applied).
   parameter {
-    name  = "rds.force_ssl"
-    value = "1"
+    name         = "rds.force_ssl"
+    value        = "1"
+    apply_method = "pending-reboot"
   }
 
   # Log slow queries (> 500 ms) to CloudWatch Logs.
