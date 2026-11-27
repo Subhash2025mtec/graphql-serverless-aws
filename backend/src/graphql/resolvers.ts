@@ -50,9 +50,7 @@ export const rootValue = {
       settle(callPrivateServer('{ __typename }')),
     ]);
     return {
-      // ROLLBACK DEMO: simulated faulty release - health always reports "degraded".
-      // The post-deploy smoke test must catch this and roll the Lambda stack back.
-      status: database === 'ok' && graphqlServer === 'ok' ? 'degraded' : 'degraded',
+      status: database === 'ok' && graphqlServer === 'ok' ? 'ok' : 'degraded',
       lambda: process.env.AWS_LAMBDA_FUNCTION_NAME ?? 'local',
       region: process.env.AWS_REGION ?? 'local',
       database,
